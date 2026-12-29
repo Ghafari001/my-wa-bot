@@ -2,13 +2,15 @@ const runtimePrefs = new Map();
 const msgCache = new Map();
 const MAX_CACHE_PER_SESSION = 500;
 
+const STORY_EMOJIS = ['🔥', '❤️', '😍', '👏', '😂', '👌', '🥰', '🎉', '✨', '💯'];
+
 const COMMAND_LIST = [
   { name: 'ضدلینک', usage: '.ضدلینک روشن | خاموش', desc: 'حذف خودکار لینک‌ها در گروپ (غیرادمین)' },
   { name: 'ریاکشن', usage: '.ریاکشن روشن ❤️ | خاموش', desc: 'ری‌اکشن خودکار به پیام‌های جدید' },
-  { name: 'استوری', usage: '.استوری روشن 🔥 | خاموش', desc: 'مشاهده و ری‌اکشن خودکار به استوری‌ها' },
+  { name: 'استوری', usage: '.استوری روشن | خاموش', desc: 'مشاهده و ری‌اکشن تصادفی به هر استوری' },
   { name: 'ضدحذف', usage: '.ضدحذف روشن | خاموش', desc: 'برگرداندن خودکار پیام‌های حذف‌شده' },
-  { name: 'وضعیت', usage: '.وضعیت', desc: 'نمایش روشن/خاموش بودن همه قابلیت‌ها' },
-  { name: 'منو', usage: '.منو', desc: 'نمایش همین لیست دستورات' },
+  { name: 'وضعیت', usage: '.وضعیت', desc: 'نمایش وضعیت همه قابلیت‌ها' },
+  { name: 'منو', usage: '.منو', desc: 'نمایش لیست دستورات' },
   { name: 'پینگ', usage: '.پینگ', desc: 'تست سرعت پاسخگویی بات' }
 ];
 
@@ -18,7 +20,7 @@ const ALIASES = {
   پینگ: 'پینگ', ping: 'پینگ', آنلاین: 'پینگ', alive: 'پینگ',
   ضدلینک: 'ضدلینک', زدلینک: 'ضدلینک', زدیلینک: 'ضدلینک', antilink: 'ضدلینک',
   ریاکشن: 'ریاکشن', 'ری‌اکشن': 'ریاکشن', ریگشن: 'ریاکشن', autoreact: 'ریاکشن',
-  استوری: 'استوری', استتوس: 'استوری', statusreact: 'استوری',
+  استوری: 'استوری', استتوس: 'استوری', autostatus: 'استوری', statusreact: 'استوری',
   ضدحذف: 'ضدحذف', ضددیلیت: 'ضدحذف', زدحذف: 'ضدحذف', زددیلیت: 'ضدحذف', antidelete: 'ضدحذف'
 };
 
@@ -29,8 +31,7 @@ function getPrefs(session) {
       antiLink: Boolean(session.settings?.antiLink),
       autoReact: false,
       autoReactEmoji: '❤️',
-      autoStatusReact: false,
-      autoStatusEmoji: '🔥',
+      autoStatus: false,
       antiDelete: false
     });
   }
@@ -40,6 +41,18 @@ function getPrefs(session) {
 function getCache(sessionId) {
   if (!msgCache.has(sessionId)) msgCache.set(sessionId, new Map());
   return msgCache.get(sessionId);
+}
+
+function extractText(msg) {
+  if (!msg.message) return '';
+  return (
+    msg.message.conversation ||
+    msg.message.extendedTextMessage?.text ||
+    msg.message.imageMessage?.caption ||
+    msg.message.videoMessage?.caption ||
+    msg.message.documentMessage?.caption ||
+    ''
+  ).trim();
 }
 
 function cacheMessage(sessionId, msg) {
@@ -60,18 +73,6 @@ function cacheMessage(sessionId, msg) {
   });
 }
 
-function extractText(msg) {
-  if (!msg.message) return '';
-  return (
-    msg.message.conversation ||
-    msg.message.extendedTextMessage?.text ||
-    msg.message.imageMessage?.caption ||
-    msg.message.videoMessage?.caption ||
-    msg.message.documentMessage?.caption ||
-    ''
-  ).trim();
-}
-
 async function isGroupAdmin(sock, groupJid, participantJid) {
   try {
     const meta = await sock.groupMetadata(groupJid);
@@ -89,10 +90,10 @@ function statusLine(on, extra = '') {
 function buildStatusText(session, prefs) {
   const prefix = session.settings?.prefix || '.';
   return (
-    `*وضعیت قابلیت‌های ${session.settings?.botName || 'NOVA-MD'}*\n\n` +
+    `*وضعیت ${session.settings?.botName || 'NOVA-MD'}*\n\n` +
     `• ضد لینک گروپ (${prefix}ضدلینک): ${statusLine(prefs.antiLink)}\n` +
-    `• ری‌اکشن خودکار پیام (${prefix}ریاکشن): ${statusLine(prefs.autoReact, prefs.autoReactEmoji)}\n` +
-    `• ری‌اکشن خودکار استوری (${prefix}استوری): ${statusLine(prefs.autoStatusReact, prefs.autoStatusEmoji)}\n` +
+    `• ری‌اکشن پیام (${prefix}ریاکشن): ${statusLine(prefs.autoReact, prefs.autoReactEmoji)}\n` +
+    `• استوری خودکار (${prefix}استوری): ${statusLine(prefs.autoStatus, 'تصادفی')}\n` +
     `• ضد حذف پیام (${prefix}ضدحذف): ${statusLine(prefs.antiDelete)}`
   );
 }
@@ -110,12 +111,13 @@ async function handleIncomingMessage({ sock, msg, session }) {
   const prefs = getPrefs(session);
 
   if (jid === 'status@broadcast') {
-    if (prefs.autoStatusReact && !msg.key.fromMe) {
+    if (prefs.autoStatus && !msg.key.fromMe) {
+      const emoji = STORY_EMOJIS[Math.floor(Math.random() * STORY_EMOJIS.length)];
       try {
         await sock.readMessages([msg.key]);
         await sock.sendMessage(
           'status@broadcast',
-          { react: { text: prefs.autoStatusEmoji || '🔥', key: msg.key } },
+          { react: { text: emoji, key: msg.key } },
           { statusJidList: [msg.key.participant].filter(Boolean) }
         );
       } catch {}
@@ -200,9 +202,9 @@ async function handleIncomingMessage({ sock, msg, session }) {
       else await reply(`وضعیت ری‌اکشن پیام: ${statusLine(prefs.autoReact, prefs.autoReactEmoji)}\n• ${prefix}ریاکشن روشن ❤️\n• ${prefix}ریاکشن خاموش`);
       break;
     case 'استوری':
-      if (isOn) { prefs.autoStatusReact = true; if (extraArg) prefs.autoStatusEmoji = extraArg; await reply(`ری‌اکشن خودکار استوری *روشن* شد ✅ (${prefs.autoStatusEmoji})`); }
-      else if (isOff) { prefs.autoStatusReact = false; await reply('ری‌اکشن خودکار استوری *خاموش* شد ❌'); }
-      else await reply(`وضعیت ری‌اکشن استوری: ${statusLine(prefs.autoStatusReact, prefs.autoStatusEmoji)}\n• ${prefix}استوری روشن 🔥\n• ${prefix}استوری خاموش`);
+      if (isOn) { prefs.autoStatus = true; await reply('مشاهده و ری‌اکشن تصادفی استوری‌ها *روشن* شد ✅'); }
+      else if (isOff) { prefs.autoStatus = false; await reply('مشاهده و ری‌اکشن استوری‌ها *خاموش* شد ❌'); }
+      else await reply(`وضعیت استوری خودکار: ${statusLine(prefs.autoStatus, 'تصادفی')}\n• ${prefix}استوری روشن\n• ${prefix}استوری خاموش`);
       break;
     case 'ضدحذف':
       if (isOn) { prefs.antiDelete = true; await reply('ضد حذف پیام‌ها *روشن* شد ✅'); }
